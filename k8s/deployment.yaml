@@ -1,0 +1,69 @@
+# No Service or Ingress on purpose: notification-service accepts no traffic. It reads the
+# task:events Redis Stream and posts to Discord. The probes are called by the kubelet directly.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service
+spec:
+  # One replica: the consumer name in the Redis consumer group is fixed (notifier-1), so two
+  # replicas would both claim to be the same consumer.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-service
+  template:
+    metadata:
+      labels:
+        app: notification-service
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000   # the `node` user of node:20-alpine; numeric so the kubelet can verify it
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: registry-pull-secret   # created by reusable-deploy; same name whatever the registry
+      containers:
+        - name: notification-service
+          # Placeholder only: CI replaces it with <registry>/<repo>:<commit-sha> via `kubectl set image`.
+          image: taskmanager/notification-service:set-by-ci
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true   # the app only writes to stdout
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - containerPort: 3003
+          env:
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: notification-svc-secret
+                  key: REDIS_URL
+            - name: DISCORD_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: notification-svc-secret
+                  key: DISCORD_WEBHOOK_URL
+            - name: PORT
+              value: "3003"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3003
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3003
+            initialDelaySeconds: 5
+            periodSeconds: 5
